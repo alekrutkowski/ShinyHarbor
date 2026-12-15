@@ -109,8 +109,7 @@ fn account_groups(user: &nix::unistd::User) -> Result<Vec<nix::unistd::Gid>> {
 #[allow(unsafe_code)]
 fn account_groups(user: &nix::unistd::User) -> Result<Vec<nix::unistd::Gid>> {
     let name = std::ffi::CString::new(user.name.as_str())?;
-    let mut groups = vec![0_i32; 16];
-    loop {
+    let groups = darwin_group_list(|groups| {
         let mut count = groups.len() as nix::libc::c_int;
         // SAFETY: name is NUL-terminated; groups contains count writable c_ints,
         // and count points to a live c_int. No pointers escape the call.
@@ -122,23 +121,57 @@ fn account_groups(user: &nix::unistd::User) -> Result<Vec<nix::unistd::Gid>> {
                 &mut count,
             )
         };
+        (result, count)
+    })?;
+    Ok(groups
+        .into_iter()
+        .map(|g| nix::unistd::Gid::from_raw(g as u32))
+        .collect())
+}
+
+#[cfg(all(unix, any(target_vendor = "apple", test)))]
+fn darwin_group_list(mut lookup: impl FnMut(&mut [i32]) -> (i32, i32)) -> Result<Vec<i32>> {
+    const MAX_GROUPS: usize = 65_536;
+    let mut groups = vec![0; 16];
+    loop {
+        let size = groups.len();
+        let (result, count) = lookup(&mut groups);
         let count = usize::try_from(count)?;
-        anyhow::ensure!(count <= 65536, "OS account has too many groups");
+        anyhow::ensure!(count <= MAX_GROUPS, "OS account has too many groups");
         if result >= 0 {
-            anyhow::ensure!(count <= groups.len(), "Invalid OS group lookup result");
+            anyhow::ensure!(count <= size, "Invalid OS group lookup result");
             groups.truncate(count);
-            return Ok(groups
-                .into_iter()
-                .map(|g| nix::unistd::Gid::from_raw(g as u32))
-                .collect());
+            return Ok(groups);
         }
-        anyhow::ensure!(count > groups.len(), "Cannot resolve OS account groups");
-        groups.resize(count, 0);
+        // Darwin can fill the buffer and return -1 without increasing count.
+        // Retry with more space, never accepting a partial list.
+        anyhow::ensure!(size < MAX_GROUPS, "Cannot resolve OS account groups");
+        groups.resize(count.max((size * 2).min(MAX_GROUPS)), 0);
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn darwin_group_lookup_retries_without_a_size_hint() {
+        let expected: Vec<i32> = (20..53).collect();
+        let actual = super::darwin_group_list(|groups| {
+            if groups.len() < expected.len() {
+                groups.fill(999);
+                return (-1, groups.len() as i32);
+            }
+            groups[..expected.len()].copy_from_slice(&expected);
+            (0, expected.len() as i32)
+        })
+        .unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn darwin_group_lookup_rejects_an_incomplete_list() {
+        assert!(super::darwin_group_list(|groups| (-1, groups.len() as i32)).is_err());
+    }
+
     #[test]
     fn deployment_groups_include_primary_group_and_deny_unknown_membership() {
         use nix::unistd::{Group, User, geteuid};

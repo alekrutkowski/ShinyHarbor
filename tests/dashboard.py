@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 from aiohttp import web
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 ROOT = Path(__file__).resolve().parents[1]
 CSP = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 TOKEN = "synthetic-dashboard-test-token-not-a-real-secret"
@@ -91,7 +91,8 @@ async def run() -> dict:
             checks.append("locked-by-default")
             await page.locator("#token").fill("invalid-token")
             await page.locator("#login-form button").click()
-            await page.wait_for_function("document.querySelector('#message').textContent.includes('not accepted')")
+            # Locator assertions retry without evaluating strings under the dashboard's CSP.
+            await expect(page.locator("#message")).to_contain_text("not accepted")
             checks.append("rejects-invalid-token")
             await page.locator("#token").fill(TOKEN)
             await page.locator("#login-form button").click()
@@ -110,7 +111,7 @@ async def run() -> dict:
             assert "research-explorer" in await page.locator("#app-rows tr").first.inner_text()
             checks.append("table-sort")
             await page.locator("#days").select_option("1")
-            await page.wait_for_function("document.querySelector('#chart').getAttribute('aria-label').includes('1 day(s)')")
+            await expect(page.locator("#chart")).to_have_attribute("aria-label", re.compile(r"\b1 day\(s\)"))
             checks.append("period-switch")
             await page.set_viewport_size({"width": 390, "height": 844})
             assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")

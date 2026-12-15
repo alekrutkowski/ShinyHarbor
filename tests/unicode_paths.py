@@ -55,7 +55,10 @@ path={json.dumps(str(site / names[0]))}
                         index = await browser.new_page()
                         await index.goto(base + '/apps/')
                         for name in names:
-                            await expect(index.get_by_role('link', name=name + '/', exact=True)).to_have_attribute('href', quote(name, safe='') + '/')
+                            heading = index.get_by_role('heading', name=name, exact=True)
+                            card = index.get_by_role('link').filter(has=heading)
+                            await expect(card.get_by_text(name + '/', exact=True)).to_be_visible()
+                            await expect(card).to_have_attribute('href', quote(name, safe='') + '/')
                         checks.append('directory-labels-and-encoded-links')
                         for route in [*('/apps/' + quote(n, safe='') for n in names), '/' + quote('Raport 日本語', safe='')]:
                             page = await browser.new_page()
