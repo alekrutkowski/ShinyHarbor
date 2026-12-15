@@ -7,12 +7,19 @@ package=$(realpath "$1")
 sudo apt-get install -y --no-install-recommends "$package"
 sudo systemctl is-active --quiet shinyharbor
 sudo systemctl is-enabled --quiet shinyharbor
+
+# Use the systemd service's working directory. Parallel R installs return to
+# their starting directory, and the service user cannot re-enter a private checkout.
+as_shinyharbor() {
+    sudo -H -u shinyharbor env --chdir=/srv/shinyharbor "$@"
+}
+
 # Hosted runners can ship a newer R than the one used to build Ubuntu's
 # Shiny dependencies. If they cannot load, rebuild in the service's library.
 library=/var/lib/shinyharbor/R/library
-if ! sudo -u shinyharbor env R_LIBS="$library" /usr/bin/Rscript --vanilla -e 'library(shiny)'; then
+if ! as_shinyharbor R_LIBS="$library" /usr/bin/Rscript --vanilla -e 'library(shiny)'; then
     sudo apt-get install -y --no-install-recommends r-base-dev libuv1-dev
-    sudo -u shinyharbor env R_LIBS="$library" R_LIBS_USER="$library" R_LIBS_SITE=NULL \
+    as_shinyharbor R_LIBS="$library" R_LIBS_USER="$library" R_LIBS_SITE=NULL \
         /usr/bin/Rscript --vanilla - <<'RSCRIPT'
 lib <- Sys.getenv("R_LIBS")
 .libPaths(lib, include.site = FALSE)
@@ -20,13 +27,13 @@ install.packages("shiny", lib = lib, repos = "https://cloud.r-project.org", Ncpu
 library(shiny, lib.loc = lib)
 RSCRIPT
 fi
-sudo -u shinyharbor /usr/bin/shinyharbor doctor --config /etc/shinyharbor/harbor.toml
+as_shinyharbor /usr/bin/shinyharbor doctor --config /etc/shinyharbor/harbor.toml
 python3 -c 'import urllib.request; assert urllib.request.urlopen("http://127.0.0.1:3838/hello/", timeout=60).status == 200'
 printf '\n# retained installer test setting\n' | sudo tee -a /etc/shinyharbor/harbor.toml >/dev/null
 printf 'user app data\n' | sudo tee /srv/shinyharbor/apps/user-data.txt >/dev/null
 sudo dpkg --force-confold -i "$package"
 sudo systemctl is-active --quiet shinyharbor
-sudo -u shinyharbor grep -q 'retained installer test setting' /etc/shinyharbor/harbor.toml
+as_shinyharbor grep -q 'retained installer test setting' /etc/shinyharbor/harbor.toml
 sudo apt-get remove -y shinyharbor
 sudo test -f /etc/shinyharbor/harbor.toml
 test -f /srv/shinyharbor/apps/user-data.txt
